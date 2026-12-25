@@ -346,7 +346,11 @@ class ImageViewRosInterface(Node):
                 self.image_sync = self.bridge.imgmsg_to_cv2(self.image_sync)
                 # image = cv2.cvtColor(self.raw_image, cv2.COLOR_BGR2RGB)
 
-            self.sensor_data_callback(self.image_sync, self.camera_info_sync, points_np, min_delay)
+            image, camera_info = self.image_sync, self.camera_info_sync
+
+        # The UI callbacks take the UI lock, and the UI calls this class while holding it:
+        # calling them with self.lock held leads to a deadlock
+        self.sensor_data_callback(image, camera_info, points_np, min_delay)
 
         self.image_queue.clear()
         self.pointcloud_queue.clear()
@@ -376,11 +380,14 @@ class ImageViewRosInterface(Node):
                 )
 
                 transform_matrix = tf_message_to_transform_matrix(transform)
-                self.transform_callback(transform_matrix)
             except TransformException as ex:
                 self.get_logger().error(
                     f"Could not transform {self.image_frame} to {self.lidar_frame}: {ex}"
                 )
+                return
+
+        # Not under self.lock, see check_sync
+        self.transform_callback(transform_matrix)
 
     def spin(self):
         self.ros_executor = MultiThreadedExecutor(num_threads=2)
