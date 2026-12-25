@@ -17,6 +17,7 @@
 import copy
 import json
 import threading
+from typing import Optional
 
 from PySide2.QtCore import Qt
 from PySide2.QtCore import Signal
@@ -38,6 +39,8 @@ from PySide2.QtWidgets import QVBoxLayout
 from PySide2.QtWidgets import QWidget
 import numpy as np
 from sensor_msgs.msg import CameraInfo
+from tier4_calibration_views.camera_projection import EQUIDISTANT
+from tier4_calibration_views.camera_projection import SUPPORTED_DISTORTION_MODELS
 from tier4_calibration_views.image_view import CustomQGraphicsView
 from tier4_calibration_views.image_view import ImageView
 from tier4_calibration_views.image_view_ros_interface import ImageViewRosInterface
@@ -133,37 +136,37 @@ def load_camera_info_from_json(json_data) -> CameraInfo:
     return camera_info
 
 
-def validate_camera_info(camera_info: CameraInfo) -> bool:
-    if camera_info is None:
-        return False
-
+def get_camera_info_error(camera_info: CameraInfo) -> Optional[str]:
+    """Return why the camera info can not be used, or None when it is valid."""
     if len(camera_info.k) != 9:
-        return False
+        return "K should have 9 elements"
     if camera_info.k[0] <= 0 or camera_info.k[4] <= 0:
-        # fx, fy should be positive
-        return False
+        return "fx and fy should be positive"
     if (
         camera_info.k[1] != 0
         or camera_info.k[3] != 0
         or camera_info.k[6] != 0
         or camera_info.k[7] != 0
     ):
-        # skew and other parameters should be zero
-        return False
-    if len(camera_info.d) not in [4, 5, 8, 12, 14]:
-        return False
+        return "skew and other parameters of K should be zero"
+    if camera_info.distortion_model not in SUPPORTED_DISTORTION_MODELS:
+        return (
+            f"unsupported distortion model '{camera_info.distortion_model}' "
+            f"(supported: {', '.join(SUPPORTED_DISTORTION_MODELS)})"
+        )
+    valid_d_sizes = [4] if camera_info.distortion_model == EQUIDISTANT else [4, 5, 8, 12, 14]
+    if len(camera_info.d) not in valid_d_sizes:
+        return (
+            f"{camera_info.distortion_model} can not have {len(camera_info.d)} "
+            f"distortion coefficients (valid: {valid_d_sizes})"
+        )
     if len(camera_info.r) != 9:
-        return False
+        return "R should have 9 elements"
     if len(camera_info.p) != 12:
-        return False
-    if camera_info.distortion_model not in [
-        "plumb_bob",
-        "rational_polynomial",
-    ]:
-        return False
+        return "P should have 12 elements"
     if camera_info.width <= 0 or camera_info.height <= 0:
-        return False
-    return True
+        return "width and height should be positive"
+    return None
 
 
 class ImageViewUI(QMainWindow):
@@ -205,6 +208,7 @@ class ImageViewUI(QMainWindow):
         self.message_camera_info = None
         self.optimized_camera_info = None
         self.source_camera_info = None
+        self.camera_info_error = None
 
         self.initial_transform = None
         self.current_transform = None
@@ -592,13 +596,33 @@ class ImageViewUI(QMainWindow):
             self.ros_interface.get_logger().error(f"Could not postprocess TF from {filename}. {ex}")
             return
 
+    def check_camera_info(self, camera_info: Optional[CameraInfo]) -> bool:
+        """Validate the camera info, showing the reason to the user when it is rejected."""
+        if camera_info is None:
+            return False
+
+        error = get_camera_info_error(camera_info)
+
+        # This is called for every image: only log the changes
+        if error is not None and error != self.camera_info_error:
+            self.ros_interface.get_logger().error(f"Invalid camera info: {error}")
+        self.camera_info_error = error
+
+        if error is not None:
+            status_text = f"Invalid camera info: {error}"
+            if self.source_camera_info is not None:
+                status_text += "\nThe previous camera info is still in use"
+            self.camera_info_source_status_text.setPlainText(status_text)
+
+        return error is None
+
     def camera_info_source_callback(self, source):
         if source == "message":
-            if not validate_camera_info(self.message_camera_info):
+            if not self.check_camera_info(self.message_camera_info):
                 return
             self.source_camera_info = self.message_camera_info
         elif source == "calibrator":
-            if not validate_camera_info(self.optimized_camera_info):
+            if not self.check_camera_info(self.optimized_camera_info):
                 return
             self.source_camera_info = self.optimized_camera_info
         elif source == "file":
@@ -622,8 +646,9 @@ class ImageViewUI(QMainWindow):
                     data = file_to_data(f)
                     camera_info = load_camera_info(data)
 
-                    if not validate_camera_info(camera_info):
-                        raise ValueError("Invalid CameraInfo data")
+                    error = get_camera_info_error(camera_info)
+                    if error is not None:
+                        raise ValueError(f"Invalid CameraInfo data: {error}")
 
                     self.source_camera_info = camera_info
             except Exception as ex:
@@ -634,7 +659,11 @@ class ImageViewUI(QMainWindow):
         else:
             raise NotImplementedError
 
-        self.image_view.set_camera_info(self.source_camera_info.k, self.source_camera_info.d)
+        self.image_view.set_camera_info(
+            self.source_camera_info.k,
+            self.source_camera_info.d,
+            self.source_camera_info.distortion_model,
+        )
         self.image_view.update()
         self.graphics_view.update()
 
@@ -642,6 +671,7 @@ class ImageViewUI(QMainWindow):
         K = self.source_camera_info.k
         D_str = ", ".join([f"{round(p, 6)}" for p in self.source_camera_info.d])
         status_text = (
+            f"Model: {self.source_camera_info.distortion_model}\n"
             f"D: [{D_str}]\n"
             f"K: [{round(K[0], 6)}, {round(K[1], 6)}, {round(K[2], 6)},\n"
             f"    {round(K[3], 6)}, {round(K[4], 6)}, {round(K[5], 6)},\n"

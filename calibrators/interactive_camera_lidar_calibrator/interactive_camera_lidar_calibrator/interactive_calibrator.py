@@ -192,6 +192,9 @@ class InteractiveCalibratorUI(ImageViewUI):
         self.calibration_button.setEnabled(False)
 
         def calibration_intrinsics_callback():
+            if self.source_camera_info is None:
+                return
+
             is_init = self.optimized_camera_info is None
             self.optimized_camera_info = camera_lidar_calibrate_intrinsics(
                 np.array(self.object_calibration_points + self.external_object_calibration_points),
@@ -337,6 +340,7 @@ class InteractiveCalibratorUI(ImageViewUI):
                 self.calibrator.set_camera_info(
                     self.source_camera_info.k,
                     self.source_camera_info.d,
+                    self.source_camera_info.distortion_model,
                 )
 
     def save_calibration_callback(self):
@@ -550,7 +554,10 @@ class InteractiveCalibratorUI(ImageViewUI):
             self.image_calibration_points + self.external_image_calibration_points
         )
 
-        calibration_points_available = len(object_calibration_points) > 0
+        # Without a valid camera info the points can not be projected
+        calibration_points_available = (
+            len(object_calibration_points) > 0 and self.source_camera_info is not None
+        )
 
         if self.calibrated_transform is not None and calibration_points_available:
             (
