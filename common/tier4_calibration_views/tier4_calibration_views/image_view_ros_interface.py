@@ -296,7 +296,9 @@ class ImageViewRosInterface(Node):
                 0.0,
                 1.0,
             ]
-            self.camera_info.d = 0.0 * self.camera_info.d
+            # A rectified image follows the pinhole model, whatever the lens is
+            self.camera_info.distortion_model = "plumb_bob"
+            self.camera_info.d = [0.0] * 5
 
     def check_sync(self):
         if len(self.image_queue) == 0 or len(self.pointcloud_queue) == 0:

@@ -20,6 +20,8 @@ from typing import Optional
 
 import cv2
 import numpy as np
+from tier4_calibration_views.camera_projection import project_points
+from tier4_calibration_views.camera_projection import solve_pnp
 from tier4_calibration_views.utils import cv_to_transformation_matrix
 from tier4_calibration_views.utils import tf_message_to_transform_matrix
 from tier4_calibration_views.utils import transform_matrix_to_cv
@@ -37,6 +39,7 @@ class Calibrator:
         # Camera parameters
         self.k = None
         self.d = None
+        self.distortion_model = None
 
     def set_min_points(self, min_points):
         self.min_points = min_points
@@ -44,11 +47,12 @@ class Calibrator:
     def set_inlier_error(self, inlier_error):
         self.inlier_error = inlier_error
 
-    def set_camera_info(self, k, d):
+    def set_camera_info(self, k, d, distortion_model):
         self.k = np.array(k).reshape(3, 3)
         self.d = np.array(d).reshape(
             -1,
         )
+        self.distortion_model = distortion_model
 
     def set_method(self, method):
         if method == "sqpnp":
@@ -76,15 +80,17 @@ class Calibrator:
         if self.use_ransac:
             return self.calibrate_ransac(object_points, image_points)
 
-        tvec = np.zeros((3,))
-        rvec = np.zeros((3, 3))
-
         try:
-            retval, rvec, tvec = cv2.solvePnP(
-                object_points, image_points, self.k, self.d, flags=self.flags
+            retval, rvec, tvec = solve_pnp(
+                object_points, image_points, self.k, self.d, self.distortion_model, self.flags
             )
         except Exception as e:
             logging.error(e)
+            return None
+
+        if not retval:
+            logging.error("PnP failed")
+            return None
 
         camera_to_lidar_transform = cv_to_transformation_matrix(tvec, rvec)
 
@@ -104,11 +110,19 @@ class Calibrator:
             image_points_iter = image_points[indexes, :]
 
             try:
-                retval, iter_rvec, iter_tvec = cv2.solvePnP(
-                    object_points_iter, image_points_iter, self.k, self.d, flags=self.flags
+                retval, iter_rvec, iter_tvec = solve_pnp(
+                    object_points_iter,
+                    image_points_iter,
+                    self.k,
+                    self.d,
+                    self.distortion_model,
+                    self.flags,
                 )
             except Exception as e:
                 logging.error(e)
+                continue
+
+            if not retval:
                 continue
 
             reproj_error_iter, inliers = self.calculate_reproj_error(  # cSpell:ignore reproj
@@ -122,6 +136,10 @@ class Calibrator:
                 best_inliers = inliers.sum()
                 best_tvec = iter_tvec
                 best_rvec = iter_rvec
+
+        if best_inliers < 0:
+            logging.error("PnP failed in all the RANSAC iterations")
+            return None
 
         camera_to_lidar_transform = cv_to_transformation_matrix(best_tvec, best_rvec)
 
@@ -151,9 +169,9 @@ class Calibrator:
 
         assert tvec is not None
         assert rvec is not None
-        num_points, dim = object_points.shape
-        projected_points, _ = cv2.projectPoints(object_points, rvec, tvec, self.k, self.d)
-        projected_points = projected_points.reshape((num_points, 2))
+        projected_points = project_points(
+            object_points, rvec, tvec, self.k, self.d, self.distortion_model
+        )
         reproj_error = np.linalg.norm(projected_points - image_points, axis=1)
 
         if self.use_ransac:

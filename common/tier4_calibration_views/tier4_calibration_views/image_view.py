@@ -32,9 +32,10 @@ from PySide2.QtGui import QPen
 from PySide2.QtGui import QPixmap
 from PySide2.QtWidgets import QGraphicsItem
 from PySide2.QtWidgets import QGraphicsView
-import cv2
 import matplotlib.pyplot as plt
 import numpy as np
+from tier4_calibration_views.camera_projection import compute_critical_r2
+from tier4_calibration_views.camera_projection import project_points
 from tier4_calibration_views.utils import decompose_transformation_matrix
 from tier4_calibration_views.utils import transform_points
 
@@ -95,6 +96,7 @@ class RenderingData:
 
         self.k = None
         self.d = None
+        self.distortion_model = None
 
         self.critical_r2 = np.inf
 
@@ -345,48 +347,13 @@ class ImageView(QGraphicsItem, QObject):
             self.data_ui.pointcloud_xyz = self.data_ui.pointcloud_xyz[::subsample, :]
             self.data_ui.pointcloud_intensity = self.data_ui.pointcloud_intensity[::subsample]
 
-    def set_camera_info(self, k, d):
+    def set_camera_info(self, k, d, distortion_model):
         with self.lock:
             self.data_ui.k = np.copy(k).reshape((3, 3))
             self.data_ui.d = np.copy(d).reshape((-1,))
 
-            # Calculate critical r^2, such that the distorted radial coordinate
-            # r*(1+k1*r^2+k2*r^4+k3*r^6)/(1+k4*r^2+k5*r^4+k6*r^6) starts decreasing.
-            # Note that if p1, p2 (tangential distortion) are non-zero,
-            # then the 'folding boundary' cannot be determined by r^2 alone,
-            # and this calculation is only an approximation.
-            self.data_ui.critical_r2 = np.inf
-
-            d = self.data_ui.d.flatten()
-            if d.shape[0] >= 2:
-                k1 = d[0]
-                k2 = d[1]
-                k3 = 0
-                if d.shape[0] >= 5:
-                    k3 = d[4]
-                k4 = 0
-                k5 = 0
-                k6 = 0
-                if d.shape[0] >= 8:
-                    k4 = d[5]
-                    k5 = d[6]
-                    k6 = d[7]
-
-                coeffs = [
-                    k3 * k6,
-                    3 * k3 * k5 - k2 * k6,
-                    5 * k3 * k4 + k2 * k5 - 3 * k1 * k6,
-                    7 * k3 + 3 * k2 * k4 - k1 * k5 - 5 * k6,
-                    5 * k2 + k1 * k4 - 3 * k5,
-                    3 * k1 - k4,
-                    1,
-                ]
-                roots = np.roots(coeffs)
-                real_roots = roots[np.isclose(roots.imag, 0.0)].real
-                positive_roots = real_roots[real_roots > 0.0]
-
-                if len(positive_roots) > 0:
-                    self.data_ui.critical_r2 = np.min(positive_roots)
+            self.data_ui.distortion_model = distortion_model
+            self.data_ui.critical_r2 = compute_critical_r2(self.data_ui.d, distortion_model)
 
     def set_calibration_points(self, object_points, image_points):
         with self.lock:
@@ -472,16 +439,20 @@ class ImageView(QGraphicsItem, QObject):
             [self.width_image_to_widget_factor, self.height_image_to_widget_factor]
         )
 
-        if self.data_renderer.draw_pointcloud_flag:
-            self.draw_pointcloud(painter)
+        # An exception that leaves the painter active makes Qt abort the whole process
+        try:
+            if self.data_renderer.draw_pointcloud_flag:
+                self.draw_pointcloud(painter)
 
-        if self.data_renderer.draw_calibration_points_flag:
-            self.draw_calibration_points(painter)
-            self.draw_external_calibration_points(painter)
+            if self.data_renderer.draw_calibration_points_flag:
+                self.draw_calibration_points(painter)
+                self.draw_external_calibration_points(painter)
 
-        self.draw_current_point(painter)
-
-        painter.end()
+            self.draw_current_point(painter)
+        except Exception:
+            logging.exception("Could not draw the overlay")
+        finally:
+            painter.end()
 
         with self.lock:
             self.rendered_image = rendered_image
@@ -489,7 +460,8 @@ class ImageView(QGraphicsItem, QObject):
 
     def draw_pointcloud(self, painter):
         if (
-            self.data_renderer.image_to_lidar_translation is None
+            self.data_renderer.k is None
+            or self.data_renderer.image_to_lidar_translation is None
             or self.data_renderer.image_to_lidar_rotation is None
         ):
             return
@@ -508,11 +480,14 @@ class ImageView(QGraphicsItem, QObject):
         tvec = np.zeros((3, 1))
         rvec = np.zeros((3, 1))
 
-        pointcloud_ics, _ = cv2.projectPoints(
-            pointcloud_ccs, rvec, tvec, self.data_renderer.k, self.data_renderer.d
+        pointcloud_ics = project_points(
+            pointcloud_ccs,
+            rvec,
+            tvec,
+            self.data_renderer.k,
+            self.data_renderer.d,
+            self.data_renderer.distortion_model,
         )
-
-        pointcloud_ics = pointcloud_ics.reshape(-1, 2)
 
         indexes = np.logical_and(
             np.logical_and(
@@ -610,6 +585,7 @@ class ImageView(QGraphicsItem, QObject):
             or self.data_renderer.object_points is None
             or len(self.data_renderer.image_points) == 0
             or len(self.data_renderer.object_points) == 0
+            or self.data_renderer.k is None
             or self.data_renderer.image_to_lidar_translation is None
             or self.data_renderer.image_to_lidar_rotation is None
         ):
@@ -630,10 +606,14 @@ class ImageView(QGraphicsItem, QObject):
         # Transform to the image coordinate system
         tvec = np.zeros((3, 1))
         rvec = np.zeros((3, 1))
-        object_points_ics, _ = cv2.projectPoints(
-            object_points_ccs, rvec, tvec, self.data_renderer.k, self.data_renderer.d
+        object_points_ics = project_points(
+            object_points_ccs,
+            rvec,
+            tvec,
+            self.data_renderer.k,
+            self.data_renderer.d,
+            self.data_renderer.distortion_model,
         )
-        object_points_ics = object_points_ics.reshape(-1, 2)
 
         repr_err = np.linalg.norm(object_points_ics - image_points, axis=1)
 
@@ -687,6 +667,7 @@ class ImageView(QGraphicsItem, QObject):
             or self.data_renderer.external_object_points is None
             or len(self.data_renderer.external_image_points) == 0
             or len(self.data_renderer.external_object_points) == 0
+            or self.data_renderer.k is None
             or self.data_renderer.image_to_lidar_translation is None
             or self.data_renderer.image_to_lidar_rotation is None
         ):
@@ -704,10 +685,14 @@ class ImageView(QGraphicsItem, QObject):
         # Transform to the image coordinate system
         tvec = np.zeros((3, 1))
         rvec = np.zeros((3, 1))
-        object_points_ics, _ = cv2.projectPoints(
-            object_points_ccs, rvec, tvec, self.data_renderer.k, self.data_renderer.d
+        object_points_ics = project_points(
+            object_points_ccs,
+            rvec,
+            tvec,
+            self.data_renderer.k,
+            self.data_renderer.d,
+            self.data_renderer.distortion_model,
         )
-        object_points_ics = object_points_ics.reshape(-1, 2)
 
         # Transform (rescale) into the widget coordinate system
         object_points_wcs = object_points_ics * self.image_to_widget_factor
@@ -797,7 +782,8 @@ class ImageView(QGraphicsItem, QObject):
             return
 
         if (
-            self.data_renderer.image_to_lidar_translation is None
+            self.data_renderer.k is None
+            or self.data_renderer.image_to_lidar_translation is None
             or self.data_renderer.image_to_lidar_rotation is None
         ):
             return
@@ -812,8 +798,13 @@ class ImageView(QGraphicsItem, QObject):
         # Transform to the image coordinate system
         tvec = np.zeros((3, 1))
         rvec = np.zeros((3, 1))
-        object_point_ics, _ = cv2.projectPoints(
-            object_point_ccs, rvec, tvec, self.data_renderer.k, self.data_renderer.d
+        object_point_ics = project_points(
+            object_point_ccs,
+            rvec,
+            tvec,
+            self.data_renderer.k,
+            self.data_renderer.d,
+            self.data_renderer.distortion_model,
         )
         object_point_ics = object_point_ics.reshape(1, 2)
 
