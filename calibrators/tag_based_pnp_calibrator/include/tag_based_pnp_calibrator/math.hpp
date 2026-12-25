@@ -18,6 +18,8 @@
 #include <opencv2/core.hpp>
 #include <opencv2/opencv.hpp>
 
+#include <image_geometry/pinhole_camera_model.h>
+
 #include <vector>
 
 double getReprojectionError(
@@ -26,11 +28,11 @@ double getReprojectionError(
 double getReprojectionError(
   const std::vector<cv::Point3d> & object_points, const std::vector<cv::Point2d> & image_points,
   const cv::Matx31d & translation_vector, const cv::Matx33d & rotation_matrix,
-  const cv::Matx33d & camera_matrix, const cv::Mat_<double> & distortion_coeffs);
+  const image_geometry::PinholeCameraModel & camera_model);
 
 double getReprojectionError(
   const std::vector<cv::Point3d> & object_points, const std::vector<cv::Point2d> & image_points,
   const cv::Matx31d & translation_vector, const cv::Matx31d & rotation_vector,
-  const cv::Matx33d & camera_matrix, const cv::Mat_<double> & distortion_coeffs);
+  const image_geometry::PinholeCameraModel & camera_model);
 
 #endif  // TAG_BASED_PNP_CALIBRATOR__MATH_HPP_

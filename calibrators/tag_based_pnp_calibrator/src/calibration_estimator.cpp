@@ -20,6 +20,7 @@
 #include <tag_based_pnp_calibrator/calibration_estimator.hpp>
 #include <tag_based_pnp_calibrator/math.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
+#include <tier4_tag_utils/camera_projection.hpp>
 
 #include <pcl/point_types.h>
 #include <tf2/utils.h>
@@ -93,6 +94,11 @@ void CalibrationEstimator::update(
   new_h->setProcessNoise(apriltag_process_noise_translation_);
   new_h->setTagSize(tag_sizes_map_[detection.id]);
   new_h->update(corners, stamp);
+
+  // The corners may be outside of the area that the distortion model can represent
+  if (new_h->getLatestPoints3d().empty()) {
+    return;
+  }
 
   // 2) Compare with already converged hypotheses
   cv::Point3d new_center = new_h->getCenter3d();
@@ -483,31 +489,26 @@ std::tuple<bool, cv::Matx31d, cv::Matx33d> CalibrationEstimator::calibrate(
     return std::tuple<bool, cv::Matx31d, cv::Matx33d>(false, translation_vector, rotation_matrix);
   }
 
-  auto camera_intrinsics = pinhole_camera_model_.intrinsicMatrix();
-  auto distortion_coeffs = pinhole_camera_model_.distortionCoeffs();
-
   cv::Matx31d sq_tvec, iterative_tvec;
   cv::Matx31d sq_rvec, iterative_rvec;
 
-  bool sq_success = cv::solvePnP(
-    object_points, image_points, camera_intrinsics, distortion_coeffs, sq_rvec, sq_tvec, false,
-    cv::SOLVEPNP_SQPNP);
+  bool sq_success = tier4_tag_utils::solvePnP(
+    object_points, image_points, pinhole_camera_model_, sq_rvec, sq_tvec, cv::SOLVEPNP_SQPNP);
 
-  bool iterative_success = cv::solvePnP(
-    object_points, image_points, camera_intrinsics, distortion_coeffs, iterative_rvec,
-    iterative_tvec, false, cv::SOLVEPNP_ITERATIVE);
+  bool iterative_success = tier4_tag_utils::solvePnP(
+    object_points, image_points, pinhole_camera_model_, iterative_rvec, iterative_tvec,
+    cv::SOLVEPNP_ITERATIVE);
 
   if (!sq_success && !iterative_success) {
     RCLCPP_ERROR(rclcpp::get_logger("calibration_estimator"), "PNP failed");
     return std::tuple<bool, cv::Matx31d, cv::Matx33d>(false, translation_vector, rotation_matrix);
   }
 
-  double sq_error = getReprojectionError(
-    object_points, image_points, sq_tvec, sq_rvec, camera_intrinsics, distortion_coeffs);
+  double sq_error =
+    getReprojectionError(object_points, image_points, sq_tvec, sq_rvec, pinhole_camera_model_);
 
   double iterative_error = getReprojectionError(
-    object_points, image_points, iterative_tvec, iterative_rvec, camera_intrinsics,
-    distortion_coeffs);
+    object_points, image_points, iterative_tvec, iterative_rvec, pinhole_camera_model_);
 
   if (sq_error < iterative_error) {
     translation_vector = sq_tvec;
@@ -554,9 +555,6 @@ double CalibrationEstimator::computeCrossValidationReprojectionError(
     return std::numeric_limits<double>::infinity();
   }
 
-  const auto & camera_matrix = pinhole_camera_model_.intrinsicMatrix();
-  const auto & distortion_coeffs = pinhole_camera_model_.distortionCoeffs();
-
   double error = 0.0;
 
   for (int trial = 0; trial < trials; trial++) {
@@ -582,7 +580,7 @@ double CalibrationEstimator::computeCrossValidationReprojectionError(
 
     double reprojection_error = getReprojectionError(
       test_object_points, test_image_points, iter_translation_vector, iter_rotation_matrix,
-      camera_matrix, distortion_coeffs);
+      pinhole_camera_model_);
 
     cv::Matx31d iter_rvec;
     cv::Rodrigues(iter_rotation_matrix, iter_rvec);

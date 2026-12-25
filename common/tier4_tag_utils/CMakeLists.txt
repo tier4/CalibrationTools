@@ -10,6 +10,7 @@ autoware_package()
 ament_auto_add_library(tier4_tag_utils_lib SHARED
   src/lidartag_hypothesis.cpp
   src/apriltag_hypothesis.cpp
+  src/camera_projection.cpp
 )
 
 target_link_libraries(tier4_tag_utils_lib
@@ -53,6 +54,12 @@ rclcpp_components_register_node(lidartag_filter
   PLUGIN "tier4_tag_utils::LidartagFilter"
   EXECUTABLE lidartag_filter_node
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_camera_projection test/test_camera_projection.cpp)
+  target_link_libraries(test_camera_projection tier4_tag_utils_lib)
+endif()
 
 ament_auto_package(
   INSTALL_TO_SHARE
