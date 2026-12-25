@@ -19,6 +19,7 @@
 #include <tag_based_pnp_calibrator/math.hpp>
 #include <tag_based_pnp_calibrator/tag_based_pnp_calibrator.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
+#include <tier4_tag_utils/camera_projection.hpp>
 
 #include <tier4_sensor_calibration_msgs/msg/calibration_result.hpp>
 
@@ -268,19 +269,22 @@ void ExtrinsicTagBasedPNPCalibrator::aprilTagDetectionsCallback(
 void ExtrinsicTagBasedPNPCalibrator::cameraInfoCallback(
   const sensor_msgs::msg::CameraInfo::SharedPtr camera_info_msg)
 {
-  optical_frame_ = camera_info_msg->header.frame_id;
-  camera_info_ = *camera_info_msg;
+  camera_info_ = use_rectified_image_ ? tier4_tag_utils::toRectifiedCameraInfo(*camera_info_msg)
+                                      : *camera_info_msg;
+
+  if (!tier4_tag_utils::isDistortionSupported(camera_info_)) {
+    // Without a camera model the calibration does not start
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *this->get_clock(), 5000,
+      "Unsupported distortion: model '%s' with %zu coefficients. The camera can not be calibrated",
+      camera_info_.distortion_model.c_str(), camera_info_.d.size());
+    return;
+  }
+
+  optical_frame_ = camera_info_.header.frame_id;
 
   if (use_receive_time_) {
     camera_info_.header.stamp = this->now();
-  }
-
-  if (use_rectified_image_) {
-    camera_info_.k[0] = camera_info_.p[0];
-    camera_info_.k[2] = camera_info_.p[2];
-    camera_info_.k[4] = camera_info_.p[5];
-    camera_info_.k[5] = camera_info_.p[6];
-    std::fill(camera_info_.d.begin(), camera_info_.d.end(), 0.0);
   }
 
   header_ = camera_info_.header;
@@ -429,9 +433,6 @@ void ExtrinsicTagBasedPNPCalibrator::automaticCalibrationTimerCallback()
 
     visualizer_->setCameraLidarTransform(filtered_trans_vector, filtered_rotation_matrix);
 
-    auto camera_intrinsics = pinhole_camera_model_.intrinsicMatrix();
-    auto distortion_coeffs = pinhole_camera_model_.distortionCoeffs();
-
     // Obtain the calibration points
     auto [current_object_points, current_image_points] = estimator_.getCalibrationPoints(false);
     auto [filtered_object_points, filtered_image_points] = estimator_.getCalibrationPoints(true);
@@ -444,21 +445,21 @@ void ExtrinsicTagBasedPNPCalibrator::automaticCalibrationTimerCallback()
     double initial_reprojection_error = 0.f;
     double current_reprojection_error = getReprojectionError(
       current_object_points, current_image_points, current_trans_vector, current_rotation_matrix,
-      camera_intrinsics, distortion_coeffs);
+      pinhole_camera_model_);
     double filtered_reprojection_error = getReprojectionError(
       filtered_object_points, filtered_image_points, filtered_trans_vector,
-      filtered_rotation_matrix, camera_intrinsics, distortion_coeffs);
+      filtered_rotation_matrix, pinhole_camera_model_);
 
     if (current_reprojection_error < filtered_reprojection_error) {
       initial_reprojection_error = getReprojectionError(
         current_object_points, current_image_points, initial_trans_vector, initial_rotation_matrix,
-        camera_intrinsics, distortion_coeffs);
+        pinhole_camera_model_);
 
       publishCalibrationPoints(current_object_points, current_image_points);
     } else {
       initial_reprojection_error = getReprojectionError(
         filtered_object_points, filtered_image_points, initial_trans_vector,
-        initial_rotation_matrix, camera_intrinsics, distortion_coeffs);
+        initial_rotation_matrix, pinhole_camera_model_);
 
       publishCalibrationPoints(filtered_object_points, filtered_image_points);
     }

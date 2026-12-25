@@ -14,6 +14,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <tier4_tag_utils/apriltag_hypothesis.hpp>
+#include <tier4_tag_utils/camera_projection.hpp>
 
 #include <algorithm>
 #include <vector>
@@ -134,21 +135,18 @@ std::vector<cv::Point3d> ApriltagHypothesis::getPoints3d(
     cv::Point3d(0.5 * tag_size_, -0.5 * tag_size_, 0.0),
     cv::Point3d(-0.5 * tag_size_, -0.5 * tag_size_, 0.0)};
 
-  cv::Mat rvec, tvec;
+  cv::Matx31d rvec, translation_vector;
 
-  bool success = cv::solvePnP(
-    apriltag_template_points, image_points, pinhole_camera_model_.intrinsicMatrix(),
-    pinhole_camera_model_.distortionCoeffs(), rvec, tvec, false, cv::SOLVEPNP_SQPNP);
+  bool success = tier4_tag_utils::solvePnP(
+    apriltag_template_points, image_points, pinhole_camera_model_, rvec, translation_vector,
+    cv::SOLVEPNP_SQPNP);
 
   if (!success) {
     RCLCPP_ERROR(rclcpp::get_logger("tier4_tag_utils"), "PNP failed");
     return object_points;
   }
 
-  cv::Matx31d translation_vector = tvec;
   cv::Matx33d rotation_matrix;
-
-  translation_vector = tvec;
   cv::Rodrigues(rvec, rotation_matrix);
 
   for (cv::Point3d & template_point : apriltag_template_points) {

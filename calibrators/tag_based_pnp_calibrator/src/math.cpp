@@ -15,6 +15,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/opencv.hpp>
 #include <tag_based_pnp_calibrator/math.hpp>
+#include <tier4_tag_utils/camera_projection.hpp>
 
 #include <vector>
 
@@ -33,29 +34,21 @@ double getReprojectionError(
 double getReprojectionError(
   const std::vector<cv::Point3d> & object_points, const std::vector<cv::Point2d> & image_points,
   const cv::Matx31d & translation_vector, const cv::Matx33d & rotation_matrix,
-  const cv::Matx33d & camera_matrix, const cv::Mat_<double> & distortion_coeffs)
+  const image_geometry::PinholeCameraModel & camera_model)
 {
-  std::vector<cv::Point2d> projected_points;
+  cv::Matx31d rotation_vector;
+  cv::Rodrigues(rotation_matrix, rotation_vector);
 
-  cv::Matx31d rvec;
-  cv::Rodrigues(rotation_matrix, rvec);
-
-  cv::projectPoints(
-    object_points, rvec, translation_vector, camera_matrix, distortion_coeffs, projected_points);
-
-  return getReprojectionError(image_points, projected_points);
+  return getReprojectionError(
+    object_points, image_points, translation_vector, rotation_vector, camera_model);
 }
 
 double getReprojectionError(
   const std::vector<cv::Point3d> & object_points, const std::vector<cv::Point2d> & image_points,
   const cv::Matx31d & translation_vector, const cv::Matx31d & rotation_vector,
-  const cv::Matx33d & camera_matrix, const cv::Mat_<double> & distortion_coeffs)
+  const image_geometry::PinholeCameraModel & camera_model)
 {
-  std::vector<cv::Point2d> projected_points;
-
-  cv::projectPoints(
-    object_points, rotation_vector, translation_vector, camera_matrix, distortion_coeffs,
-    projected_points);
-
-  return getReprojectionError(image_points, projected_points);
+  return getReprojectionError(
+    image_points, tier4_tag_utils::projectPoints(
+                    object_points, rotation_vector, translation_vector, camera_model));
 }

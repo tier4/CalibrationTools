@@ -135,6 +135,17 @@ In our experiments using lenses with an horizontal field-of-view between 30 and 
 
 For higher resolution cameras, usually the reprojection error increases almost linearly with the resolution, indicating that the bottleneck lies between the lidar detection accuracy and the lens model. When using wider lenses, more complex camera models are needed. If this requisite is not met, the reprojection error will likely not converge to an adequate value or may even cause the optimizer to fail.
 
+## Supported distortion models
+
+The distortion model is taken from the `distortion_model` field of the `CameraInfo` message:
+
+- `plumb_bob` and `rational_polynomial`
+- `equidistant` (fisheye, 4 coefficients)
+
+With any other model the node prints an error and the calibration does not start. When `use_rectified_image` is `true`, the image is treated as a pinhole camera without distortion.
+
+The apriltag detector assumes that the sides of the tags are straight lines, which is not the case near the borders of a non-rectified fisheye image. Check the detections and the reprojection error when the tags are placed there.
+
 ## References
 
 [1] Jiunn-Kai (Bruce) Huang, Shoutian Wang, Maani Ghaffari, and Jessy W. Grizzle, "LiDARTag: A Real-Time Fiducial Tag System for Point Clouds," in IEEE Robotics and Automation Letters. Volume: 6, Issue: 3, July 2021. <!--cSpell:ignore Jiunn,Shoutian,Jessy,Ghaffari,Maani -->
